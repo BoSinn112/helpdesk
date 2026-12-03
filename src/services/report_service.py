@@ -6,7 +6,7 @@ from src.modules.users.user_service import UserService
 
 
 class ReportService:
-    """Аналитический сервис для формирования сводной статистики по заявкам и пользователям."""
+    """Аналитический сервис для формирования сводной статистики."""
 
     def __init__(self, ticket_service: TicketService, user_service: UserService) -> None:
         self._ticket_service = ticket_service

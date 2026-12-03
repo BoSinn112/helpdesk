@@ -2,7 +2,10 @@
 from typing import Dict, List, Optional
 from config.settings import ALLOWED_ROLES, DEFAULT_CATEGORIES, MIN_PASSWORD_LENGTH
 from src.models.entities import Category, User
+from src.utils.logger import setup_logger
 from src.utils.validators import hash_password, is_valid_email, validate_non_empty
+
+logger = setup_logger("HelpDesk.Users")
 
 
 class UserService:
@@ -19,16 +22,20 @@ class UserService:
     def create_user(self, full_name: str, email: str, password: str, role: str = "Инициатор") -> User:
         clean_name = validate_non_empty(full_name, "ФИО", min_len=2)
         if not is_valid_email(email):
+            logger.warning("Попытка регистрации с некорректным e-mail")
             raise ValueError("Некорректный формат электронной почты.")
         clean_email = email.strip().lower()
 
         if any(u.email == clean_email for u in self._users.values()):
+            logger.warning(f"Дублирование учётной записи: {clean_email}")
             raise ValueError(f"Пользователь с e-mail '{clean_email}' уже зарегистрирован.")
 
-        if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
-            raise ValueError(f"Пароль должен содержать не менее {MIN_PASSWORD_LENGTH} символов.")
+        if not isinstance(password, str) or len(password.strip()) < MIN_PASSWORD_LENGTH:
+            logger.warning(f"Слишком короткий или пробельный пароль для {clean_email}")
+            raise ValueError(f"Пароль должен содержать не менее {MIN_PASSWORD_LENGTH} символов без учёта пробелов.")
 
         if role not in ALLOWED_ROLES:
+            logger.error(f"Передана недопустимая роль: {role}")
             raise ValueError(f"Недопустимая роль пользователя: {role}")
 
         user = User(
@@ -40,9 +47,12 @@ class UserService:
         )
         self._users[self._next_user_id] = user
         self._next_user_id += 1
+        logger.info(f"Зарегистрирован пользователь ID={user.user_id} ({user.email}, роль={user.role})")
         return user
 
     def get_by_email(self, email: str) -> Optional[User]:
+        if not isinstance(email, str):
+            return None
         clean_email = email.strip().lower()
         for user in self._users.values():
             if user.email == clean_email:
@@ -59,6 +69,7 @@ class UserService:
         if not user:
             raise KeyError(f"Пользователь с ID={user_id} не найден.")
         user.role = new_role
+        logger.info(f"Роль пользователя ID={user_id} изменена на '{new_role}'")
         return user
 
     def set_active_status(self, user_id: int, is_active: bool) -> User:
@@ -66,6 +77,7 @@ class UserService:
         if not user:
             raise KeyError(f"Пользователь с ID={user_id} не найден.")
         user.is_active = is_active
+        logger.info(f"Статус активности пользователя ID={user_id} установлен в {is_active}")
         return user
 
     def add_category(self, name: str, sla_hours: int = 24) -> Category:

@@ -1,16 +1,19 @@
 """Единая точка входа в приложение HelpDesk Support System (main.py)."""
 import sys
 from src.services.application import HelpDeskApplication
+from src.utils.logger import setup_logger
+
+logger = setup_logger("HelpDesk.Main")
 
 
 def main() -> int:
-    """Инициализирует и запускает интегрированное приложение HelpDesk."""
+    """Инициализирует и запускает приложение HelpDesk."""
     try:
         app = HelpDeskApplication()
         app.run_integrated_workflow()
         return 0
     except Exception as exc:
-        print(f"[КРИТИЧЕСКАЯ ОШИБКА ЗАПУСКА]: {exc}", file=sys.stderr)
+        logger.critical(f"Критическая ошибка выполнения приложения: {exc}", exc_info=True)
         return 1
 
 
