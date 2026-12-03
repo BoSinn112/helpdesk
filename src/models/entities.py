@@ -1,4 +1,4 @@
-"""Модели данных предметной области HelpDesk."""
+"""Модели данных предметной области HelpDesk (соответствуют Class Diagram)."""
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import List, Optional
@@ -15,11 +15,27 @@ class User:
 
 
 @dataclass
+class Category:
+    category_id: int
+    name: str
+    sla_hours: int = 24
+    is_active: bool = True
+
+
+@dataclass
 class Comment:
     comment_id: int
+    author_id: int
     author_name: str
     text: str
     created_at: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M"))
+
+
+@dataclass
+class Attachment:
+    attachment_id: int
+    file_name: str
+    file_size_kb: int
 
 
 @dataclass
@@ -34,3 +50,4 @@ class Ticket:
     assignee_id: Optional[int] = None
     created_at: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M"))
     comments: List[Comment] = field(default_factory=list)
+    attachments: List[Attachment] = field(default_factory=list)

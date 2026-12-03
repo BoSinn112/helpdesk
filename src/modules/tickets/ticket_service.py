@@ -1,21 +1,34 @@
-"""Модуль управления заявками технической поддержки (Ticket Management)."""
+"""Модуль управления заявками технической поддержки (TicketService)."""
 from typing import Dict, List, Optional
-from config.settings import ALLOWED_PRIORITIES, ALLOWED_STATUSES
-from src.models.entities import Comment, Ticket
+from config.settings import (
+    ALLOWED_PRIORITIES,
+    ALLOWED_STATUSES,
+    MAX_ATTACHMENT_MB,
+    VALID_TRANSITIONS,
+)
+from src.models.entities import Attachment, Comment, Ticket
 from src.modules.users.user_service import UserService
 from src.utils.validators import validate_non_empty
 
 
 class TicketService:
-    """Сервис создания, назначения, смены статусов и комментирования заявок."""
+    """Сервис жизненного цикла заявок, маршрутизации, комментариев и вложений."""
 
     def __init__(self, user_service: UserService) -> None:
         self._user_service = user_service
         self._tickets: Dict[int, Ticket] = {}
         self._next_ticket_id: int = 1001
         self._next_comment_id: int = 1
+        self._next_attachment_id: int = 1
 
-    def create_ticket(self, author_id: int, title: str, description: str, category: str, priority: str = "Средний") -> Ticket:
+    def create_ticket(
+        self,
+        author_id: int,
+        title: str,
+        description: str,
+        category: str,
+        priority: str = "Средний",
+    ) -> Ticket:
         author = self._user_service.get_by_id(author_id)
         if not author:
             raise KeyError(f"Инициатор с ID={author_id} не найден.")
@@ -25,7 +38,7 @@ class TicketService:
         clean_cat = validate_non_empty(category, "Категория", min_len=2)
 
         if priority not in ALLOWED_PRIORITIES:
-            raise ValueError(f"Некорректный приоритет: {priority}")
+            raise ValueError(f"Недопустимый приоритет: {priority}")
 
         ticket = Ticket(
             ticket_id=self._next_ticket_id,
@@ -39,19 +52,43 @@ class TicketService:
         self._next_ticket_id += 1
         return ticket
 
-    def assign_engineer(self, ticket_id: int, engineer_id: int) -> Ticket:
+    def attach_file(self, ticket_id: int, file_name: str, file_size_kb: int) -> Attachment:
+        ticket = self.get_ticket(ticket_id)
+        clean_name = validate_non_empty(file_name, "Имя файла", min_len=3)
+        if file_size_kb <= 0 or file_size_kb > MAX_ATTACHMENT_MB * 1024:
+            raise ValueError(f"Размер файла должен быть от 1 КБ до {MAX_ATTACHMENT_MB} МБ.")
+        att = Attachment(
+            attachment_id=self._next_attachment_id,
+            file_name=clean_name,
+            file_size_kb=file_size_kb,
+        )
+        ticket.attachments.append(att)
+        self._next_attachment_id += 1
+        return att
+
+    def assign_engineer(self, ticket_id: int, engineer_id: int, priority: Optional[str] = None) -> Ticket:
         ticket = self.get_ticket(ticket_id)
         engineer = self._user_service.get_by_id(engineer_id)
         if not engineer or engineer.role != "Специалист ТП":
             raise ValueError("Назначить можно только пользователя с ролью 'Специалист ТП'.")
+        if priority:
+            if priority not in ALLOWED_PRIORITIES:
+                raise ValueError(f"Недопустимый приоритет: {priority}")
+            ticket.priority = priority
         ticket.assignee_id = engineer_id
-        ticket.status = "В работе"
+        if ticket.status == "Новая":
+            self.change_status(ticket_id, "В работе")
         return ticket
 
     def change_status(self, ticket_id: int, new_status: str) -> Ticket:
         if new_status not in ALLOWED_STATUSES:
             raise ValueError(f"Недопустимый статус заявки: {new_status}")
         ticket = self.get_ticket(ticket_id)
+        allowed_next = VALID_TRANSITIONS.get(ticket.status, ())
+        if new_status not in allowed_next:
+            raise ValueError(
+                f"Некорректный переход статуса: '{ticket.status}' -> '{new_status}'."
+            )
         ticket.status = new_status
         return ticket
 
@@ -61,9 +98,9 @@ class TicketService:
         if not author:
             raise KeyError(f"Пользователь с ID={author_id} не найден.")
         clean_text = validate_non_empty(text, "Комментарий", min_len=2)
-
         comment = Comment(
             comment_id=self._next_comment_id,
+            author_id=author_id,
             author_name=author.full_name,
             text=clean_text,
         )
@@ -77,7 +114,21 @@ class TicketService:
             raise KeyError(f"Заявка #{ticket_id} не найдена.")
         return ticket
 
-    def filter_tickets(self, status: Optional[str] = None) -> List[Ticket]:
+    def search_tickets(
+        self,
+        status: Optional[str] = None,
+        priority: Optional[str] = None,
+        keyword: Optional[str] = None,
+        author_id: Optional[int] = None,
+    ) -> List[Ticket]:
+        result = list(self._tickets.values())
         if status:
-            return [t for t in self._tickets.values() if t.status == status]
-        return list(self._tickets.values())
+            result = [t for t in result if t.status == status]
+        if priority:
+            result = [t for t in result if t.priority == priority]
+        if author_id is not None:
+            result = [t for t in result if t.author_id == author_id]
+        if keyword:
+            kw = keyword.strip().lower()
+            result = [t for t in result if kw in t.title.lower() or kw in t.description.lower()]
+        return result

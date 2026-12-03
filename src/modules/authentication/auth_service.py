@@ -1,5 +1,5 @@
-"""Модуль аутентификации и проверки прав доступа (Authentication)."""
-from typing import Dict, Optional
+"""Модуль аутентификации и разграничения прав доступа (AuthService)."""
+from typing import Dict, Optional, Sequence
 from config.settings import MAX_LOGIN_ATTEMPTS
 from src.models.entities import User
 from src.modules.users.user_service import UserService
@@ -7,7 +7,7 @@ from src.utils.validators import hash_password
 
 
 class AuthService:
-    """Сервис входа пользователей в систему и управления сессиями."""
+    """Сервис аутентификации пользователей, контроля попыток и проверки прав."""
 
     def __init__(self, user_service: UserService) -> None:
         self._user_service = user_service
@@ -16,12 +16,12 @@ class AuthService:
 
     def login(self, email: str, password: str) -> User:
         if not email or not password:
-            raise ValueError("Логин и пароль не могут быть пустыми.")
+            raise ValueError("Логин и пароль должны быть заполнены.")
 
         clean_email = email.strip().lower()
         attempts = self._failed_attempts.get(clean_email, 0)
         if attempts >= MAX_LOGIN_ATTEMPTS:
-            raise PermissionError("Учётная запись временно заблокирована из-за превышения попыток входа.")
+            raise PermissionError("Учётная запись заблокирована из-за превышения попыток входа.")
 
         user = self._user_service.get_by_email(clean_email)
         if not user or not user.is_active:
@@ -38,6 +38,15 @@ class AuthService:
 
     def logout(self) -> None:
         self._current_user = None
+
+    def require_role(self, allowed_roles: Sequence[str]) -> User:
+        if not self._current_user:
+            raise PermissionError("Требуется авторизация в системе.")
+        if self._current_user.role not in allowed_roles:
+            raise PermissionError(
+                f"Недостаточно прав. Требуется одна из ролей: {', '.join(allowed_roles)}."
+            )
+        return self._current_user
 
     @property
     def current_user(self) -> Optional[User]:
