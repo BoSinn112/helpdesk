@@ -5,7 +5,7 @@ from config.settings import LOG_FILE_PATH
 
 
 class SensitiveDataFilter(logging.Filter):
-    """Фильтр маскирования паролей, токенов и секретов в сообщениях журнала."""
+    """Фильтр маскирования паролей, токенов и секретных ключей в логах."""
 
     PATTERNS = (
         re.compile(r"(password|passwd|pwd|token|secret)\s*[=:]\s*\S+", re.IGNORECASE),

@@ -1,9 +1,17 @@
 """Модуль управления пользователями, ролями и справочником категорий (UserService)."""
 from typing import Dict, List, Optional
-from config.settings import ALLOWED_ROLES, DEFAULT_CATEGORIES, MIN_PASSWORD_LENGTH
+from config.settings import (
+    ALLOWED_ROLES,
+    DEFAULT_CATEGORIES,
+    MAX_NAME_LENGTH,
+    MAX_PASSWORD_LENGTH,
+    MIN_NAME_LENGTH,
+    MIN_PASSWORD_LENGTH,
+)
+from src.exceptions import BusinessRuleError, NotFoundError, ValidationError
 from src.models.entities import Category, User
 from src.utils.logger import setup_logger
-from src.utils.validators import hash_password, is_valid_email, validate_non_empty
+from src.utils.validators import hash_password, is_valid_email, validate_positive_int, validate_string_length
 
 logger = setup_logger("HelpDesk.Users")
 
@@ -20,23 +28,27 @@ class UserService:
             self.add_category(cat_name, sla_hours=24)
 
     def create_user(self, full_name: str, email: str, password: str, role: str = "Инициатор") -> User:
-        clean_name = validate_non_empty(full_name, "ФИО", min_len=2)
-        if not is_valid_email(email):
-            logger.warning("Попытка регистрации с некорректным e-mail")
-            raise ValueError("Некорректный формат электронной почты.")
+        clean_name = validate_string_length(full_name, "ФИО", MIN_NAME_LENGTH, MAX_NAME_LENGTH)
+
+        if not isinstance(email, str) or not is_valid_email(email):
+            logger.warning("Попытка регистрации с некорректным форматом e-mail")
+            raise ValidationError("Укажите корректный адрес электронной почты (например, user@company.ru).", field="email")
         clean_email = email.strip().lower()
 
         if any(u.email == clean_email for u in self._users.values()):
-            logger.warning(f"Дублирование учётной записи: {clean_email}")
-            raise ValueError(f"Пользователь с e-mail '{clean_email}' уже зарегистрирован.")
+            logger.warning(f"Попытка регистрации дубликата e-mail: {clean_email}")
+            raise BusinessRuleError(f"Пользователь с e-mail '{clean_email}' уже зарегистрирован.")
 
-        if not isinstance(password, str) or len(password.strip()) < MIN_PASSWORD_LENGTH:
-            logger.warning(f"Слишком короткий или пробельный пароль для {clean_email}")
-            raise ValueError(f"Пароль должен содержать не менее {MIN_PASSWORD_LENGTH} символов без учёта пробелов.")
+        if not isinstance(password, str) or len(password.strip()) < MIN_PASSWORD_LENGTH or len(password) > MAX_PASSWORD_LENGTH:
+            logger.warning(f"Нарушение требований к паролю при регистрации {clean_email}")
+            raise ValidationError(
+                f"Пароль должен содержать от {MIN_PASSWORD_LENGTH} до {MAX_PASSWORD_LENGTH} символов.",
+                field="password",
+            )
 
         if role not in ALLOWED_ROLES:
-            logger.error(f"Передана недопустимая роль: {role}")
-            raise ValueError(f"Недопустимая роль пользователя: {role}")
+            logger.error(f"Передана недопустимая роль пользователя: {role}")
+            raise ValidationError(f"Недопустимая роль пользователя: '{role}'.", field="role")
 
         user = User(
             user_id=self._next_user_id,
@@ -59,32 +71,34 @@ class UserService:
                 return user
         return None
 
-    def get_by_id(self, user_id: int) -> Optional[User]:
-        return self._users.get(user_id)
+    def get_by_id(self, user_id: int) -> User:
+        valid_id = validate_positive_int(user_id, "ID пользователя", min_val=1, max_val=1_000_000_000)
+        user = self._users.get(valid_id)
+        if not user:
+            logger.warning(f"Пользователь с ID={valid_id} не найден")
+            raise NotFoundError(f"Пользователь с ID={valid_id} не найден.", entity="User")
+        return user
 
     def change_role(self, user_id: int, new_role: str) -> User:
         if new_role not in ALLOWED_ROLES:
-            raise ValueError(f"Недопустимая роль: {new_role}")
+            raise ValidationError(f"Недопустимая роль: '{new_role}'.", field="role")
         user = self.get_by_id(user_id)
-        if not user:
-            raise KeyError(f"Пользователь с ID={user_id} не найден.")
         user.role = new_role
         logger.info(f"Роль пользователя ID={user_id} изменена на '{new_role}'")
         return user
 
     def set_active_status(self, user_id: int, is_active: bool) -> User:
         user = self.get_by_id(user_id)
-        if not user:
-            raise KeyError(f"Пользователь с ID={user_id} не найден.")
         user.is_active = is_active
         logger.info(f"Статус активности пользователя ID={user_id} установлен в {is_active}")
         return user
 
     def add_category(self, name: str, sla_hours: int = 24) -> Category:
-        clean_name = validate_non_empty(name, "Название категории", min_len=2)
+        clean_name = validate_string_length(name, "Название категории", 2, 60)
+        valid_sla = validate_positive_int(sla_hours, "SLA (часы)", min_val=1, max_val=720)
         if any(c.name.lower() == clean_name.lower() for c in self._categories.values()):
-            raise ValueError(f"Категория '{clean_name}' уже существует.")
-        cat = Category(category_id=self._next_cat_id, name=clean_name, sla_hours=sla_hours)
+            raise BusinessRuleError(f"Категория '{clean_name}' уже существует в справочнике.")
+        cat = Category(category_id=self._next_cat_id, name=clean_name, sla_hours=valid_sla)
         self._categories[self._next_cat_id] = cat
         self._next_cat_id += 1
         return cat

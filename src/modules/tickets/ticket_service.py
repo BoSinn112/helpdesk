@@ -6,10 +6,11 @@ from config.settings import (
     MAX_ATTACHMENT_MB,
     VALID_TRANSITIONS,
 )
+from src.exceptions import BusinessRuleError, NotFoundError, ValidationError
 from src.models.entities import Attachment, Comment, Ticket
 from src.modules.users.user_service import UserService
 from src.utils.logger import setup_logger
-from src.utils.validators import validate_non_empty
+from src.utils.validators import validate_positive_int, validate_string_length
 
 logger = setup_logger("HelpDesk.Tickets")
 
@@ -33,22 +34,24 @@ class TicketService:
         priority: str = "Средний",
     ) -> Ticket:
         author = self._user_service.get_by_id(author_id)
-        if not author:
-            logger.error(f"Попытка создать заявку от несуществующего author_id={author_id}")
-            raise KeyError(f"Инициатор с ID={author_id} не найден.")
-
-        clean_title = validate_non_empty(title, "Тема заявки", min_len=4)
-        clean_desc = validate_non_empty(description, "Описание проблемы", min_len=5)
-        clean_cat = validate_non_empty(category, "Категория", min_len=2)
+        clean_title = validate_string_length(title, "Тема заявки", min_len=4, max_len=120)
+        clean_desc = validate_string_length(description, "Описание проблемы", min_len=5, max_len=2000)
+        clean_cat = validate_string_length(category, "Категория", min_len=2, max_len=60)
 
         valid_cats = {c.name for c in self._user_service.list_categories()}
         if clean_cat not in valid_cats:
             logger.warning(f"Указана несуществующая категория '{clean_cat}' при создании заявки")
-            raise ValueError(f"Категория '{clean_cat}' отсутствует в справочнике системы.")
+            raise ValidationError(
+                f"Категория '{clean_cat}' отсутствует в справочнике системы.",
+                field="category",
+            )
 
         if priority not in ALLOWED_PRIORITIES:
-            logger.warning(f"Указан недопустимый приоритет '{priority}'")
-            raise ValueError(f"Недопустимый приоритет: {priority}")
+            logger.warning(f"Указан недопустимый приоритет '{priority}' при создании заявки")
+            raise ValidationError(
+                f"Недопустимый приоритет '{priority}'. Допустимые значения: {', '.join(ALLOWED_PRIORITIES)}.",
+                field="priority",
+            )
 
         ticket = Ticket(
             ticket_id=self._next_ticket_id,
@@ -56,56 +59,59 @@ class TicketService:
             description=clean_desc,
             category=clean_cat,
             priority=priority,
-            author_id=author_id,
+            author_id=author.user_id,
         )
         self._tickets[self._next_ticket_id] = ticket
         self._next_ticket_id += 1
-        logger.info(f"Создана заявка #{ticket.ticket_id} (автор ID={author_id}, приоритет={priority})")
+        logger.info(f"Создана заявка #{ticket.ticket_id} (автор ID={author.user_id}, приоритет={priority})")
         return ticket
 
     def attach_file(self, ticket_id: int, file_name: str, file_size_kb: int) -> Attachment:
         ticket = self.get_ticket(ticket_id)
-        clean_name = validate_non_empty(file_name, "Имя файла", min_len=3)
-        if not isinstance(file_size_kb, int) or file_size_kb <= 0 or file_size_kb > MAX_ATTACHMENT_MB * 1024:
-            logger.warning(f"Отклонён файл '{clean_name}' размером {file_size_kb} КБ для заявки #{ticket_id}")
-            raise ValueError(f"Размер файла должен быть от 1 КБ до {MAX_ATTACHMENT_MB} МБ.")
+        clean_name = validate_string_length(file_name, "Имя файла", min_len=3, max_len=150)
+        valid_size = validate_positive_int(
+            file_size_kb,
+            "Размер вложения (КБ)",
+            min_val=1,
+            max_val=MAX_ATTACHMENT_MB * 1024,
+        )
         att = Attachment(
             attachment_id=self._next_attachment_id,
             file_name=clean_name,
-            file_size_kb=file_size_kb,
+            file_size_kb=valid_size,
         )
         ticket.attachments.append(att)
         self._next_attachment_id += 1
-        logger.debug(f"К заявке #{ticket_id} прикреплён файл '{clean_name}' ({file_size_kb} КБ)")
+        logger.debug(f"К заявке #{ticket_id} прикреплён файл '{clean_name}' ({valid_size} КБ)")
         return att
 
     def assign_engineer(self, ticket_id: int, engineer_id: int, priority: Optional[str] = None) -> Ticket:
         ticket = self.get_ticket(ticket_id)
         engineer = self._user_service.get_by_id(engineer_id)
-        if not engineer or engineer.role != "Специалист ТП":
-            logger.warning(f"Попытка назначить некорректного исполнителя ID={engineer_id} на заявку #{ticket_id}")
-            raise ValueError("Назначить можно только пользователя с ролью 'Специалист ТП'.")
-        if priority:
+        if engineer.role != "Специалист ТП":
+            logger.warning(f"Попытка назначить пользователя ID={engineer_id} (роль={engineer.role}) на заявку #{ticket_id}")
+            raise BusinessRuleError("Назначить исполнителем можно только пользователя с ролью 'Специалист ТП'.")
+        if priority is not None:
             if priority not in ALLOWED_PRIORITIES:
-                raise ValueError(f"Недопустимый приоритет: {priority}")
+                raise ValidationError(f"Недопустимый приоритет: '{priority}'.", field="priority")
             ticket.priority = priority
-        ticket.assignee_id = engineer_id
+        ticket.assignee_id = engineer.user_id
         if ticket.status == "Новая":
             self.change_status(ticket_id, "В работе")
-        logger.info(f"На заявку #{ticket_id} назначен специалист ID={engineer_id}")
+        logger.info(f"На заявку #{ticket_id} назначен специалист ID={engineer.user_id}")
         return ticket
 
     def change_status(self, ticket_id: int, new_status: str) -> Ticket:
         if new_status not in ALLOWED_STATUSES:
-            raise ValueError(f"Недопустимый статус заявки: {new_status}")
+            raise ValidationError(f"Недопустимый статус заявки: '{new_status}'.", field="status")
         ticket = self.get_ticket(ticket_id)
         allowed_next = VALID_TRANSITIONS.get(ticket.status, ())
         if new_status not in allowed_next:
             logger.warning(
-                f"Заблокирован недопустимый переход заявки #{ticket_id}: '{ticket.status}' -> '{new_status}'"
+                f"Нарушение бизнес-правила перехода статуса заявки #{ticket_id}: '{ticket.status}' -> '{new_status}'"
             )
-            raise ValueError(
-                f"Некорректный переход статуса: '{ticket.status}' -> '{new_status}'."
+            raise BusinessRuleError(
+                f"Недопустимый переход статуса заявки #{ticket_id}: '{ticket.status}' -> '{new_status}'."
             )
         old_status = ticket.status
         ticket.status = new_status
@@ -115,12 +121,10 @@ class TicketService:
     def add_comment(self, ticket_id: int, author_id: int, text: str) -> Comment:
         ticket = self.get_ticket(ticket_id)
         author = self._user_service.get_by_id(author_id)
-        if not author:
-            raise KeyError(f"Пользователь с ID={author_id} не найден.")
-        clean_text = validate_non_empty(text, "Комментарий", min_len=2)
+        clean_text = validate_string_length(text, "Текст комментария", min_len=2, max_len=1000)
         comment = Comment(
             comment_id=self._next_comment_id,
-            author_id=author_id,
+            author_id=author.user_id,
             author_name=author.full_name,
             text=clean_text,
         )
@@ -130,10 +134,11 @@ class TicketService:
         return comment
 
     def get_ticket(self, ticket_id: int) -> Ticket:
-        ticket = self._tickets.get(ticket_id)
+        valid_id = validate_positive_int(ticket_id, "ID заявки", min_val=1, max_val=1_000_000_000)
+        ticket = self._tickets.get(valid_id)
         if not ticket:
-            logger.error(f"Запрошена несуществующая заявка #{ticket_id}")
-            raise KeyError(f"Заявка #{ticket_id} не найдена.")
+            logger.warning(f"Заявка #{valid_id} не найдена")
+            raise NotFoundError(f"Заявка #{valid_id} не найдена.", entity="Ticket")
         return ticket
 
     def search_tickets(

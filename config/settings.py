@@ -1,9 +1,12 @@
 """Конфигурация информационной системы HelpDesk."""
 
 APP_NAME = "HelpDesk Support System"
-APP_VERSION = "1.1.0-debugged"
+APP_VERSION = "1.2.0-exceptions"
 MAX_LOGIN_ATTEMPTS = 5
 MIN_PASSWORD_LENGTH = 6
+MAX_PASSWORD_LENGTH = 64
+MIN_NAME_LENGTH = 2
+MAX_NAME_LENGTH = 80
 MAX_ATTACHMENT_MB = 10
 LOG_FILE_PATH = "application.log"
 
